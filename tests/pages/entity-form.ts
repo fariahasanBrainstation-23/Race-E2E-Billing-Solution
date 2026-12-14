@@ -11,6 +11,9 @@ export class EntityForm {
 
   async select(controlName: string, option: string) {
     const field = this.field(controlName);
+    // Some forms preset a value, e.g. Billing Type: Prepaid. Nothing to do then.
+    const current = field.locator('.ant-select-selection-item').first();
+    if ((await current.count()) && (await current.innerText()).trim() === option) return;
     await field.locator('.ant-select').first().click();
     // Long lists can be searched. Short ones, such as Billing Type, are read-only.
     const search = field.locator('input').first();
@@ -26,7 +29,7 @@ export class EntityForm {
   }
 
   async next() {
-    await this.page.getByRole('button', { name: 'Next' }).click();
+    await this.page.getByRole('button', { name: 'Next', exact: true }).click();
   }
 
   async expectTab(name: string) {

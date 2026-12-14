@@ -1,5 +1,6 @@
 import fs from 'fs';
 import { test as base, expect, type Page } from '@playwright/test';
+import { attachAppErrors, watchAppErrors } from './support/friendly-errors';
 
 export const sessionFile = 'playwright/.auth/super-admin-session.json';
 
@@ -39,9 +40,11 @@ export const test = base.extend({
     await use(context);
   },
 
-  page: async ({ page }, use) => {
+  page: async ({ page }, use, testInfo) => {
     await closeNotificationPopups(page);
+    await watchAppErrors(page); // server errors and error popups, for plain-language failures
     await use(page);
+    await attachAppErrors(page, testInfo);
   },
 });
 

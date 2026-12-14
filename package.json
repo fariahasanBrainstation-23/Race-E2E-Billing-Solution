@@ -4,7 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test:new_deploy": "playwright test --grep @new_deploy"
+    "test:own-entity-purchase": "playwright test --grep @Own-Entity-purchase --project=suites",
+    "test:subreseller-purchase": "playwright test --grep @Subreseller-purchase --project=suites"
   },
   "keywords": [],
   "author": "",

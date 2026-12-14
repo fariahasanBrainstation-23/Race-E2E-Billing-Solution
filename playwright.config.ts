@@ -29,6 +29,10 @@ export default defineConfig({
 
     /* Allow browser notifications, which the app asks for after login. */
     permissions: ['notifications'],
+    /* The app signs up for push messages through its service worker; that fails in the test
+       browser and shows "Failed to subscribe to notifications" at random moments. Blocking the
+       service worker stops the sign-up quietly. Turn this off to test push notifications. */
+    serviceWorkers: 'block',
 
     /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
     trace: 'on-first-retry',
