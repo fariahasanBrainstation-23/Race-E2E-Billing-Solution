@@ -1,4 +1,5 @@
 import { type Page, type TestInfo, test } from '@playwright/test';
+import { runReport } from './run-report';
 
 /**
  * Plain-language failure messages for every flow.
@@ -151,8 +152,19 @@ function cleanError(e: unknown): Error {
  */
 export async function step<T>(page: Page, title: string, body: () => Promise<T>): Promise<T> {
   const startedAt = Date.now();
+  const report = runReport(page); // run report: a screenshot at the end of each step, and its result
   try {
-    return await test.step(title, body);
+    return await test.step(title, async () => {
+      const started = report?.stepStarted(title);
+      try {
+        const result = await body();
+        if (started) await report!.stepEnded(started);
+        return result;
+      } catch (e) {
+        if (started) await report!.stepEnded(started, cleanError(e).message.replace(/\u001b\[\d+m/g, '').split('\n')[0]);
+        throw e;
+      }
+    });
   } catch (e) {
     const error = cleanError(e);
     if ((error as { friendly?: boolean }).friendly) throw error; // already explained by an inner step

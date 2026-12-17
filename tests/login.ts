@@ -1,15 +1,15 @@
 import { type Page, expect, test } from '@playwright/test';
+import { credentials, env } from './config/environments';
 
 /** Where the app shows a login problem (toast, form error, alert or dialog). */
 const LOGIN_ERROR =
   '.ant-message-error, .ant-message-notice, .ant-notification-notice, .ant-form-item-explain-error, [role="alert"], nz-modal-container';
 
-/** Logs in through the login page with the account from .env. */
+/** Logs in through the login page with this environment's account from .env. */
 export async function login(page: Page) {
-  const username = process.env.E2E_USERNAME;
-  const password = process.env.E2E_PASSWORD;
+  const { username, password, keys } = credentials();
   if (!username || !password) {
-    throw new Error('Set E2E_USERNAME and E2E_PASSWORD in the .env file.');
+    throw new Error(`Set ${keys} in the .env file to run on ${env.label}.`);
   }
 
   await page.goto('/auth/login');
@@ -37,7 +37,7 @@ export async function login(page: Page) {
       const message = (await error.innerText()).replace(/\s+/g, ' ').trim();
       throw new Error(
         `Login failed for user "${username}". The app said: "${message}". ` +
-          'Check E2E_USERNAME and E2E_PASSWORD in the .env file.',
+          `Check ${keys} in the .env file.`,
       );
     }
     if (result === 'timeout') {

@@ -46,7 +46,7 @@ export interface ExpectedRow extends LedgerRule {
 }
 
 /** Ledger types as named in the Select Ledger Type box. */
-const LEDGER_TYPE_LABELS: Record<string, string> = {
+export const LEDGER_TYPE_LABELS: Record<string, string> = {
   ENTITY_INVOICE_LEDGER: 'Invoice Ledger',
   ENTITY_PAYMENT_LEDGER: 'Payment Ledger',
 };
@@ -58,6 +58,24 @@ export function ledgerTitle(expected: ExpectedRow[], dates: { today: string; per
   if (!expected.length) return `${name}: no new rows`;
   return `${name}: ` + expected.map((e) => `${e.label} ${e.nature} ${e.amount.toFixed(2)} on ${dates[e.date]}`).join(' + ');
 }
+
+/** An entity's ledger balance (e.g. ENTITY_INVOICE_LEDGER), as shown on the Ledger page. */
+export async function entityBalance(page: Page, eid: string, ledgerType: string): Promise<number> {
+  const r = await page.evaluate(
+    async (u) => {
+      const res = await fetch(u, {
+        headers: { Authorization: `${sessionStorage.getItem('token_type') || 'Bearer'} ${sessionStorage.getItem('access_token')}` },
+      });
+      return { status: res.status, body: await res.text() };
+    },
+    `${API}entity/balance?entityCode=${eid}&defaultLedgerType=${ledgerType}`,
+  );
+  if (r.status !== 200) throw new Error(`Reading the balance of ${eid} failed (${r.status}): ${r.body.slice(0, 200)}`);
+  return Number(r.body);
+}
+
+/** CR minus DR of some expected rows: how much a balance should move. */
+export const expectedChange = (rows: ExpectedRow[]) => round2(rows.reduce((s, e) => s + (e.nature === 'CR' ? e.amount : -e.amount), 0));
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 export const isoDate = (d: Date) =>
@@ -192,6 +210,46 @@ export class CustomerLedger {
       const message = `Could not show the ${this.name} after "${title}": ${(e as Error).message.split('\n')[0]}`;
       console.log(message);
       test.info().annotations.push({ type: 'warning', description: message });
+    }
+  }
+
+  /**
+   * After show(): brings each of `rows` fully into view and calls `picture` with the part of the
+   * page to photograph, from the page title down to the Closing Balance line. The statement is
+   * searched by Transaction ID, because it lists the oldest rows first and a new row is usually
+   * below the visible part. Like show(), a display problem is a warning and never fails the test.
+   */
+  async pictureRows(rows: LedgerRow[], picture: (area: { x: number; y: number; width: number; height: number } | undefined) => Promise<void>) {
+    const page = this.page;
+    const size = page.viewportSize();
+    if (size) await page.setViewportSize({ width: size.width, height: 1100 }); // room for the whole row
+    try {
+      for (const row of rows) {
+        let area: { x: number; y: number; width: number; height: number } | undefined;
+        try {
+          await page.getByRole('textbox', { name: 'Quick Search' }).fill(row.txnRef);
+          // The statement is now: Opening Balance, this row, Closing Balance.
+          await expect(page.locator('tbody tr').nth(1)).toContainText(row.txnRef, { timeout: 15_000 });
+          const closing = page.locator('tbody tr').nth(2);
+          await expect(closing).toContainText('Closing Balance', { timeout: 15_000 });
+          const title = page.getByRole('heading', { name: 'Ledger', exact: true }).first();
+          await title.scrollIntoViewIfNeeded();
+          const top = await title.boundingBox();
+          const bottom = await closing.boundingBox();
+          if (top && bottom && size) {
+            const x = Math.max(0, top.x - 20);
+            const y = Math.max(0, top.y - 20);
+            area = { x, y, width: size.width - x, height: bottom.y + bottom.height + 12 - y };
+          }
+        } catch (e) {
+          const message = `Could not bring ${row.txnRef} into view on the ${this.name}: ${(e as Error).message.split('\n')[0]}`;
+          console.log(message);
+          test.info().annotations.push({ type: 'warning', description: message });
+        }
+        await picture(area);
+      }
+    } finally {
+      if (size) await page.setViewportSize(size);
     }
   }
 

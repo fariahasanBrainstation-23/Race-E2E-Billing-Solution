@@ -192,4 +192,13 @@ export class OwnEntityForm extends EntityForm {
   async save() {
     await this.page.getByRole('button', { name: 'Create Own Entity' }).click();
   }
+
+  /** After saving: the Own Entity list opens and shows the entity once, Active. */
+  async expectListed(name: string) {
+    await expect(this.page).toHaveURL(/\/entity-management\/own$/, { timeout: 15_000 });
+    await this.page.getByRole('textbox', { name: 'Quick Search' }).fill(name);
+    const row = this.page.getByRole('row').filter({ hasText: name });
+    await expect(row, `${name} should be listed once`).toHaveCount(1);
+    await expect(row.getByRole('cell', { name: 'Active', exact: true }), `${name} should be Active`).toBeVisible();
+  }
 }

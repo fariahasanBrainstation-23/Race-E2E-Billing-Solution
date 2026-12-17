@@ -9,3 +9,6 @@ node_modules/
 
 # Credentials
 .env
+
+# Run reports (PDF, Excel, screenshots): real data from the environment
+/reports/

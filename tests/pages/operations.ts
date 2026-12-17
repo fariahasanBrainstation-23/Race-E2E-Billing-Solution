@@ -95,15 +95,30 @@ export class ExtendLogs {
     return this.row(sid, serviceName);
   }
 
-  /** Close-circle icon on an "Upcoming" row; asks for a reason. */
+  /** The "Cancel extend" dialog. */
+  dialog() {
+    return this.page.getByRole('dialog').filter({ hasText: 'Cancel extend' });
+  }
+
+  /** Close-circle icon on an "Upcoming" row, then fills the reason and Auto Adjust. Does not confirm. */
   async startCancel(sid: string, serviceName: string, d: OperationsData = operationsData) {
     const row = await this.find(sid, serviceName);
     await expect(row).toContainText('Upcoming');
     await row.getByRole('img', { name: 'close-circle' }).click();
-    const dialog = this.page.getByRole('dialog').filter({ hasText: 'Cancel extend' });
+    const dialog = this.dialog();
     await dialog.locator('input[type="text"]').first().fill(d.cancelExtendReason);
     const autoAdjust = dialog.locator('input[type="checkbox"]').first();
     if ((await autoAdjust.isChecked()) !== d.cancelExtendAutoAdjust) await autoAdjust.click();
-    return dialog;
+  }
+
+  /** OK in the "Cancel extend" dialog: saves the cancellation. */
+  async confirmCancel() {
+    await this.dialog().getByRole('button', { name: 'OK' }).click();
+  }
+
+  /** After cancelling: reopens the list and checks the extension is no longer "Upcoming". */
+  async expectCancelled(sid: string, serviceName: string) {
+    await this.open();
+    await expect(await this.find(sid, serviceName), 'The cancelled extension should no longer be Upcoming').not.toContainText('Upcoming');
   }
 }

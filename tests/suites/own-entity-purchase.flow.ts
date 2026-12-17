@@ -1,8 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
 import { closeNotificationPopups } from '../fixtures';
 import { login } from '../login';
+import { env, headOfficeFor, loginUser } from '../config/environments';
 import { attachAppErrors, step, watchAppErrors } from '../support/friendly-errors';
 import { saved } from '../support/save';
+import { RunReport, runReport, type LedgerEntry } from '../support/run-report';
 import { OwnEntityForm, ownEntityData, uniqueOwnEntityName } from '../pages/own-entity-form';
 import { CustomerForm, customerData, uniqueCustomerName } from '../pages/customer-form';
 import { CreditForm, creditData } from '../pages/credit-form';
@@ -18,7 +20,8 @@ import {
   renewReversalPage,
   suspendReactivePage,
 } from '../pages/operations';
-import { CustomerLedger, isoDate, round2 } from '../pages/ledger';
+import { CustomerLedger, entityBalance, expectedChange, isoDate, round2, type LedgerRow } from '../pages/ledger';
+import { LedgerBalances } from '../pages/ledger-balance';
 import { PurchaseRecord } from '../pages/purchase-record';
 import { extendLogStates, purchaseStates } from '../data/purchase-states';
 import { OperationLogs } from '../pages/operation-logs';
@@ -40,10 +43,11 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
 
   test.afterEach(async ({ page }, testInfo) => {
     await attachAppErrors(page, testInfo); // on failure: everything the app said, as "app-errors"
+    await runReport(page)?.finish(testInfo); // reports/<date>_<env>_<suite>/: PDF, Excel, screenshots
   });
 
   test('flow: own entity, customer, credit, OTT service, assignment, purchase, operations', async ({ page }) => {
-    test.setTimeout(20 * 60_000); // operations may wait up to 5 min for UAT after a purchase
+    test.setTimeout(30 * 60_000); // operations may wait up to 5 min for UAT after a purchase; balance pictures add a few
     page.setDefaultTimeout(30_000); // a stuck step fails in 30s, not at the 10 min limit
     const entityName = uniqueOwnEntityName();
     const customerName = uniqueCustomerName();
@@ -55,6 +59,7 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
     // Rules: tests/data/ledger-rules.ts
     let ledger!: CustomerLedger;
     let headLedger!: CustomerLedger;
+    let balances!: LedgerBalances; // pictures of the balance fields for the run report
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const nextPeriod = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate()); // 1-month calendar cycle
@@ -70,7 +75,7 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
     let purchase!: PurchaseRecord;
     let logs!: OperationLogs;
     let renewLogId = 0;
-    const user = process.env.E2E_USERNAME ?? '';
+    const user = loginUser();
     /**
      * Runs a save and checks the new entry it adds to its log page (Renew Log, Suspend and
      * Reactive Logs, ...): fixed values from data/operation-logs.ts plus `fields` from the flow.
@@ -102,24 +107,71 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
       cancelExtend: () => 'the extend amount is returned',
       disconnect: () => 'full refund, because the service is disconnected on the purchase day',
     };
+    const headBalance = () => entityBalance(page, headLedger.entity!.eid, headLedger.entity!.ledgerType);
     const ledgerCheck = async (step: keyof typeof ledgerRules, amount: number, action: () => Promise<void>) => {
       const before = await ledger.ids();
       const headBefore = await headLedger.ids();
-      await action();
+      const customerBefore = await ledger.net(); // the customer's balance: all CR - all DR
+      const headBalanceBefore = await headBalance();
+      const headEid = headLedger.entity!.eid;
+      const shotsBefore = await balances.take('before', step, new Map([[customerSid, customerBefore], [headEid, headBalanceBefore]]));
       const why = amountWhy[step]?.();
       const expected = (ledgerRules[step] as LedgerRule[]).map((rule) => ({ ...rule, amount, why }));
-      const actionBy = skipActionByCheck.has(step) ? null : process.env.E2E_USERNAME ?? null;
-      await ledger.expectNewRows(before, expected, ledgerDates, actionBy, ledgerTitles[step]);
+      const actionBy = skipActionByCheck.has(step) ? null : loginUser() || null;
       // The same amount mirrored on the company head office's ledger, as 100% commission.
       const headExpected = (headOfficeLedgerRules[step] as LedgerRule[]).map((rule) => ({ ...rule, amount, why }));
-      await headLedger.expectNewRows(headBefore, headExpected, ledgerDates, actionBy);
+      let customerRows: LedgerRow[] = [];
+      let headRows: LedgerRow[] = [];
+      try {
+        await action();
+        customerRows = await ledger.expectNewRows(before, expected, ledgerDates, actionBy, ledgerTitles[step]);
+        headRows = await headLedger.expectNewRows(headBefore, headExpected, ledgerDates, actionBy);
+      } finally {
+        // Run report: balances before and after, even when a check above failed.
+        const customerAfter = await ledger.net().catch(() => null);
+        const headBalanceAfter = await headBalance().catch(() => null);
+        const shotsAfter = await balances.take('after', step, new Map([[customerSid, customerAfter], [headEid, headBalanceAfter]]));
+        const rowsOf = (who: string, rows: LedgerRow[]): LedgerEntry[] =>
+          rows.map((r) => ({ who, type: r.txnType, nature: r.txnNature, amount: r.txnAmount, date: r.postingDate, commission: r.commission }));
+        transaction = report.transaction({
+          step,
+          amount,
+          why,
+          parties: [
+            { who: `Customer ${customerSid} ${customerName}`, role: 'Customer', before: customerBefore, after: customerAfter, expected: expectedChange(expected), beforeShot: shotsBefore.get(customerSid), afterShot: shotsAfter.get(customerSid) },
+            {
+              who: `${env.headOffice.name} (${headLedger.entity!.eid})`,
+              role: 'Head office, 100%',
+              before: headBalanceBefore,
+              after: headBalanceAfter,
+              expected: expectedChange(headExpected),
+              note: 'Head office balance also moves with other customers',
+              beforeShot: shotsBefore.get(headEid),
+              afterShot: shotsAfter.get(headEid),
+            },
+          ],
+          rows: [...rowsOf('Customer', customerRows), ...rowsOf(env.headOffice.name, headRows)],
+        });
+      }
       // Optional: show the Ledger pages so you can watch them (SHOW_LEDGER=1, or showLedger.enabled):
-      // the customer ledger, then the head office ledger. A ledger with no new rows is not shown.
+      // the customer ledger, then the head office ledger, each with a screenshot in the run report.
+      // A ledger with no new rows is not shown.
       if (shouldShowLedger(step)) {
-        if (expected.length) await ledger.show(showLedger.pauseMs, step);
-        if (headExpected.length) await headLedger.show(showLedger.pauseMs, step);
+        if (expected.length) {
+          await ledger.show(showLedger.pauseMs, step);
+          await ledger.pictureRows(customerRows, (area) => report.transactionShot(transaction, `${step}: customer ledger`, area));
+        }
+        if (headExpected.length) {
+          await headLedger.show(showLedger.pauseMs, step);
+          await headLedger.pictureRows(headRows, (area) => report.transactionShot(transaction, `${step}: head office ledger`, area));
+        }
       }
     };
+    let transaction!: ReturnType<RunReport['transaction']>;
+
+    test.info().annotations.push({ type: 'environment', description: `${env.label} (${env.url})` });
+    const report = new RunReport(page, SUITE); // reports/<date>_<env>_<suite>/
+    headOfficeFor(); // stops at once if this environment's head office is not filled in
 
     await step(page, '1. Log in as Super Admin', async () => {
       await login(page);
@@ -130,11 +182,8 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
       await form.open();
       await form.fillAllFields(entityName); // values: tests/data/own-entity.ts
       await form.save();
-      await expect(page).toHaveURL(/\/entity-management\/own$/, { timeout: 15_000 });
-      await page.getByRole('textbox', { name: 'Quick Search' }).fill(entityName);
-      const row = page.getByRole('row').filter({ hasText: entityName });
-      await expect(row).toHaveCount(1);
-      await expect(row.getByRole('cell', { name: 'Active', exact: true })).toBeVisible();
+      await form.expectListed(entityName);
+      report.record('Own entity', `${entityName}, under ${ownEntityData.parent}`);
     });
 
     await step(page, '3. Create a customer under that entity', async () => {
@@ -146,11 +195,16 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
       ); // values: tests/data/customer.ts
       await saved(page, /\/customer$/, () => form.save());
       customerSid = await form.findSid(customerName);
+      report.record('Customer', `${customerSid} ${customerName} (${customerData.mobileNumber}), under ${entityName}`);
       ledger = new CustomerLedger(page, customerSid);
       // Own entity: the money also lands on the company head office's ledger (rows for this customer).
       const headOffice = companyHeadOffices[ownEntityData.company];
       if (!headOffice) throw new Error(`Add the head office of "${ownEntityData.company}" to companyHeadOffices in tests/data/ledger-rules.ts`);
       headLedger = new CustomerLedger(page, customerSid, { ...headOfficeLedger, eid: headOffice.eid, from: isoDate(today) });
+      balances = new LedgerBalances(page, report, [
+        { id: customerSid, name: 'Customer' },
+        { id: headOffice.eid, name: 'Head office', ledgerType: headOfficeLedger.ledgerType },
+      ]);
     });
 
     await step(page, '4. Credit the customer', async () => {
@@ -167,6 +221,7 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
       await form.open();
       await form.fill(serviceName); // values: tests/data/service.ts
       await saved(page, /\/billing\/service$/, () => form.save());
+      report.record('Service', serviceName);
     });
 
     await step(page, '6. Assign the service to all entities', async () => {
@@ -186,7 +241,9 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
       await ledgerCheck('purchase', requiredAmount, () => saved(page, /\/purchase\/create\//, () => form.create()));
       purchase = new PurchaseRecord(page, customerSid, serviceName);
       await stateCheck('purchase');
-      logs = new OperationLogs(page, customerSid, (await purchase.get()).purchaseCode);
+      const purchaseCode = (await purchase.get()).purchaseCode;
+      logs = new OperationLogs(page, customerSid, purchaseCode);
+      report.record('Purchase', `${purchaseCode}, price ${requiredAmount} (VAT included)`);
     });
 
     await step(page, 'Balance = credit minus price (VAT included)', async () => {
@@ -268,12 +325,11 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
     await step(page, '13. Cancel the extension from Extend Logs', async () => {
       const logs = new ExtendLogs(page);
       await logs.open();
-      const dialog = await logs.startCancel(customerSid, serviceName);
+      await logs.startCancel(customerSid, serviceName);
       await ledgerCheck('cancelExtend', extendAmount(), () =>
-        saved(page, /\/purchase\/log\/cancel\/extend\//, () => dialog.getByRole('button', { name: 'OK' }).click()),
+        saved(page, /\/purchase\/log\/cancel\/extend\//, () => logs.confirmCancel()),
       );
-      await logs.open();
-      await expect(await logs.find(customerSid, serviceName)).not.toContainText('Upcoming');
+      await logs.expectCancelled(customerSid, serviceName);
       await extendLogCheck('cancelExtend');
     });
 

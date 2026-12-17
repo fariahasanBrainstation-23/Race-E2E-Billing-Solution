@@ -3,7 +3,7 @@
 - **Goal:** Confirm a sub-reseller's customer can buy and that every level of the partner chain gets its commission
   share on every money operation.
 - **Role:** Super Admin
-- **Site:** UAT (https://uat-bss.race.net.bd)
+- **Site:** UAT (https://uat-bss.race.net.bd) by default. Set `TEST_ENV=stg` for staging; see "Environments" below.
 - **Test suite:** `tests/suites/subreseller-purchase.flow.ts` (tag `@Subreseller-purchase`)
 - **Run:** `npm run test:subreseller-purchase` (add `-- --headed` to watch). Report: `npx playwright show-report`.
 - **Order matters:** each step uses the record created in the step before. If a step fails, later steps do not run.
@@ -93,3 +93,32 @@ Entity rows are soft checks: a wrong or missing row is reported and the flow goe
   commission values other than 0 are not.
 - Commission "Edit Status" and the effective date range (an expired setting) are not covered.
 - Same open points as the own-entity flow (renew Action By "-", log reasons stored empty).
+
+## Environments
+
+All logins live in the git-ignored `.env` (`UAT_USERNAME`, `UAT_PASSWORD`, `STG_USERNAME`, `STG_PASSWORD`; see
+`.env.example`). `TEST_ENV` picks the environment (default `uat`); for one run:
+`$env:TEST_ENV="stg"; npm run test:own-entity-purchase`. Addresses, company and head office per environment are in
+`tests/config/environments.ts`; the staging head office EID is not filled in yet, so a staging run stops at once with
+a message saying so. Saved login files are kept per environment (`playwright/.auth/<env>-…`). The report shows the
+environment as an annotation.
+
+## Run report (PDF and Excel)
+
+Every run saves its own folder, never overwritten: `reports/<date>_<time>_<ENV>_<suite>/`.
+
+| File | Contents |
+|---|---|
+| `Run report.pdf` | Cover (PASSED/FAILED, environment, duration, who ran it), summary of what was created (entities and EIDs, customer SID, service, purchase, commission), step table, what went wrong, balance problems, one section per transaction (balances before/after/change/expected for the customer and every entity, ledger rows added, ledger screenshots), then a screenshot of every step |
+| `balances.xlsx` | Sheets Run, Balances, Ledger rows, Steps |
+| `summary.md` | Short text version |
+| `screenshots/` | All screenshots (password boxes are masked) |
+| `html-report/` | Copy of the Playwright report |
+| `video.webm` | Only when the run failed |
+
+- `reports/` is git-ignored: it holds real data from the environment. Share the folder or the PDF directly.
+- Settings: `tests/data/run-report.ts` (screenshot after every step, image quality).
+- Before and after every transaction, the Customer Balance / Entity Balance field on the Ledger page is photographed for the customer and every entity, and shown side by side in that transaction's section of the PDF. Each account has its own browser tab, so the form on the main page is not disturbed (`tests/pages/ledger-balance.ts`). Turn it off with `balanceScreenshots: false` in `tests/data/run-report.ts`.
+- Ledger page screenshots follow `showLedger` in `tests/data/ledger-rules.ts`; `SHOW_LEDGER=0` skips them and makes the run 2-4 minutes shorter.
+- Code: `tests/support/run-report.ts` (recorder, PDF, Excel), `tests/support/run-report-reporter.ts` (copies the HTML report and the failure video at the end of the run).
+- The customer's balance is its ledger total (all CR - all DR); each entity's balance is its Invoice Ledger balance. The head office balance can also move because of other customers.

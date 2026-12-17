@@ -5,7 +5,8 @@
   "main": "index.js",
   "scripts": {
     "test:own-entity-purchase": "playwright test --grep @Own-Entity-purchase --project=suites",
-    "test:subreseller-purchase": "playwright test --grep @Subreseller-purchase --project=suites"
+    "test:subreseller-purchase": "playwright test --grep @Subreseller-purchase --project=suites",
+    "test:all": "playwright test --project=suites --workers=1"
   },
   "keywords": [],
   "author": "",
@@ -13,6 +14,7 @@
   "type": "commonjs",
   "devDependencies": {
     "@playwright/test": "^1.65.2",
-    "@types/node": "^26.6.11"
+    "@types/node": "^26.6.11",
+    "exceljs": "^4.4.0"
   }
 }

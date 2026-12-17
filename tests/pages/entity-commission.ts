@@ -1,10 +1,8 @@
 import { type Page, expect, test } from '@playwright/test';
-import { CustomerLedger, type ExpectedRow, type LedgerRow, round2 } from './ledger';
+import { CustomerLedger, type ExpectedRow, type LedgerRow, entityBalance, round2 } from './ledger';
 import { type ChainEntity } from './partner-entity-form';
 import { entityLedgerRules, entityLedgerType } from '../data/subreseller-chain';
 import { type LedgerRule } from '../data/ledger-rules';
-
-const API = '/myrace-master-billing/api/v1/billing/';
 
 /** One entity of the chain with its commission share. */
 export interface ChainMember extends ChainEntity {
@@ -39,17 +37,14 @@ export class ChainCommission {
 
   /** The entity's Invoice Ledger balance, as shown on the Ledger page. */
   async balance(eid: string): Promise<number> {
-    const r = await this.page.evaluate(
-      async (u) => {
-        const res = await fetch(u, {
-          headers: { Authorization: `${sessionStorage.getItem('token_type') || 'Bearer'} ${sessionStorage.getItem('access_token')}` },
-        });
-        return { status: res.status, body: await res.text() };
-      },
-      `${API}entity/balance?entityCode=${eid}&defaultLedgerType=${entityLedgerType}`,
-    );
-    if (r.status !== 200) throw new Error(`Reading the balance of ${eid} failed (${r.status}): ${r.body.slice(0, 200)}`);
-    return Number(r.body);
+    return entityBalance(this.page, eid, entityLedgerType);
+  }
+
+  /** Every entity's balance now, by EID. */
+  async balances(): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    for (const { member } of this.ledgers) out.set(member.eid, await this.balance(member.eid));
+    return out;
   }
 
   async snapshot(): Promise<ChainSnapshot> {
@@ -68,12 +63,14 @@ export class ChainCommission {
     return rules.map((r) => ({ ...r, amount, why: why ? `${shareWhy}; ${why}` : shareWhy }));
   }
 
-  /** Checks every entity's new rows and balance change since `before`. */
+  /** Checks every entity's new rows and balance change since `before`. Returns the new rows, by EID. */
   async check(step: string, base: number, before: ChainSnapshot, dates: { today: string; periodStart: string }, actionBy: string | null, why?: string) {
+    const addedRows = new Map<string, LedgerRow[]>();
     for (const { member, ledger } of this.ledgers) {
       const expected = this.expectedFor(step, member, base, why);
       const was = before.get(member.eid)!;
       const added: LedgerRow[] = await ledger.expectNewRows(was.ids, expected, dates, actionBy, this.title(member, expected, dates));
+      addedRows.set(member.eid, added);
       console.log(
         `[${step}] L${member.level} ${member.name}: ` +
           (added.length ? added.map((r) => `${r.txnType} ${r.txnNature} ${r.txnAmount} comm=${r.commission} on ${r.postingDate}`).join(', ') : 'no new rows'),
@@ -93,6 +90,7 @@ export class ChainCommission {
           });
       });
     }
+    return addedRows;
   }
 
   private title(member: ChainMember, expected: ExpectedRow[], dates: { today: string; periodStart: string }) {

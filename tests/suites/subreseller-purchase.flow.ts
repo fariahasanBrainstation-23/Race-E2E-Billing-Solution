@@ -1,12 +1,14 @@
 import { test, expect, type Page } from '@playwright/test';
 import { closeNotificationPopups } from '../fixtures';
 import { login } from '../login';
+import { env, headOfficeFor, loginUser } from '../config/environments';
 import { attachAppErrors, step, watchAppErrors } from '../support/friendly-errors';
 import { saved } from '../support/save';
+import { RunReport, runReport, type LedgerEntry } from '../support/run-report';
 import { PartnerEntityForm, type ChainEntity } from '../pages/partner-entity-form';
 import { PartnerCommissionForm } from '../pages/commission-form';
 import { ChainCommission } from '../pages/entity-commission';
-import { commissionData, headOffice, resellerData, subResellerCustomer, subResellerData } from '../data/subreseller-chain';
+import { commissionData, entityLedgerType, headOffice, resellerData, subResellerCustomer, subResellerData } from '../data/subreseller-chain';
 import { CustomerForm, customerData, uniqueCustomerName } from '../pages/customer-form';
 import { CreditForm, creditData } from '../pages/credit-form';
 import { ServiceForm, uniqueServiceName } from '../pages/service-form';
@@ -21,7 +23,8 @@ import {
   renewReversalPage,
   suspendReactivePage,
 } from '../pages/operations';
-import { CustomerLedger, isoDate, round2 } from '../pages/ledger';
+import { CustomerLedger, expectedChange, isoDate, round2, type LedgerRow } from '../pages/ledger';
+import { LedgerBalances } from '../pages/ledger-balance';
 import { PurchaseRecord } from '../pages/purchase-record';
 import { extendLogStates, purchaseStates } from '../data/purchase-states';
 import { OperationLogs } from '../pages/operation-logs';
@@ -43,10 +46,11 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
 
   test.afterEach(async ({ page }, testInfo) => {
     await attachAppErrors(page, testInfo); // on failure: everything the app said, as "app-errors"
+    await runReport(page)?.finish(testInfo); // reports/<date>_<env>_<suite>/: PDF, Excel, screenshots
   });
 
   test('flow: reseller, 2 subresellers, commission, customer, credit, OTT service, purchase, operations', async ({ page }) => {
-    test.setTimeout(20 * 60_000); // operations may wait up to 5 min for UAT after a purchase
+    test.setTimeout(30 * 60_000); // operations may wait up to 5 min for UAT after a purchase; balance pictures add a few
     page.setDefaultTimeout(30_000); // a stuck step fails in 30s, not at the 10 min limit
     const unique = () => `${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
     const resellerName = `${resellerData.namePrefix} ${unique()}`;
@@ -62,6 +66,7 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
     // Ledger checks: every step that moves money must add exactly the expected ledger rows.
     // Rules: tests/data/ledger-rules.ts
     let ledger!: CustomerLedger;
+    let balances!: LedgerBalances; // pictures of the balance fields for the run report
     let commission!: ChainCommission; // every entity's Invoice Ledger and balance
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -78,7 +83,7 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
     let purchase!: PurchaseRecord;
     let logs!: OperationLogs;
     let renewLogId = 0;
-    const user = process.env.E2E_USERNAME ?? '';
+    const user = loginUser();
     /**
      * Runs a save and checks the new entry it adds to its log page (Renew Log, Suspend and
      * Reactive Logs, ...): fixed values from data/operation-logs.ts plus `fields` from the flow.
@@ -113,21 +118,70 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
     const ledgerCheck = async (step: keyof typeof ledgerRules, amount: number, action: () => Promise<void>) => {
       const before = await ledger.ids();
       const chainBefore = await commission.snapshot();
-      await action();
+      const customerBefore = await ledger.net(); // the customer's balance: all CR - all DR
+      const balancesBefore = new Map<string, number | null>([[customerSid, customerBefore]]);
+      for (const [eid, e] of chainBefore) balancesBefore.set(eid, e.balance);
+      const shotsBefore = await balances.take('before', step, balancesBefore);
       const why = amountWhy[step]?.();
       const expected = (ledgerRules[step] as LedgerRule[]).map((rule) => ({ ...rule, amount, why }));
-      const actionBy = skipActionByCheck.has(step) ? null : process.env.E2E_USERNAME ?? null;
-      await ledger.expectNewRows(before, expected, ledgerDates, actionBy, ledgerTitles[step]);
-      // Every level's share of the amount, on its own Invoice Ledger, and its balance change.
-      await commission.check(step, amount, chainBefore, ledgerDates, actionBy, why);
+      const actionBy = skipActionByCheck.has(step) ? null : loginUser() || null;
+      let customerRows: LedgerRow[] = [];
+      let chainRows = new Map<string, LedgerRow[]>();
+      try {
+        await action();
+        customerRows = await ledger.expectNewRows(before, expected, ledgerDates, actionBy, ledgerTitles[step]);
+        // Every level's share of the amount, on its own Invoice Ledger, and its balance change.
+        chainRows = await commission.check(step, amount, chainBefore, ledgerDates, actionBy, why);
+      } finally {
+        // Run report: balances before and after, even when a check above failed.
+        const customerAfter = await ledger.net().catch(() => null);
+        const chainAfter = await commission.balances().catch(() => new Map<string, number>());
+        const shotsAfter = await balances.take('after', step, new Map<string, number | null>([[customerSid, customerAfter], ...chainAfter]));
+        const rowsOf = (who: string, rows: LedgerRow[]): LedgerEntry[] =>
+          rows.map((r) => ({ who, type: r.txnType, nature: r.txnNature, amount: r.txnAmount, date: r.postingDate, commission: r.commission }));
+        transaction = report.transaction({
+          step,
+          amount,
+          why,
+          parties: [
+            { who: `Customer ${customerSid} ${customerName}`, role: 'Customer', before: customerBefore, after: customerAfter, expected: expectedChange(expected), beforeShot: shotsBefore.get(customerSid), afterShot: shotsAfter.get(customerSid) },
+            ...commission.ledgers.map(({ member }) => ({
+              who: `L${member.level} ${member.name} (${member.eid})`,
+              role: `${member.percent}% commission`,
+              before: chainBefore.get(member.eid)?.balance ?? null,
+              after: chainAfter.get(member.eid) ?? null,
+              expected: expectedChange(commission.expectedFor(step, member, amount)),
+              note: member.level === 1 ? 'Head office balance also moves with other customers' : undefined,
+              beforeShot: shotsBefore.get(member.eid),
+              afterShot: shotsAfter.get(member.eid),
+            })),
+          ],
+          rows: [
+            ...rowsOf('Customer', customerRows),
+            ...commission.ledgers.flatMap(({ member }) => rowsOf(`L${member.level} ${member.name}`, chainRows.get(member.eid) ?? [])),
+          ],
+        });
+      }
       // Optional: show the Ledger pages so you can watch them (SHOW_LEDGER=1, or showLedger.enabled):
-      // the customer ledger, then each entity's ledger. A ledger with no new rows is not shown.
+      // the customer ledger, then each entity's ledger, each with a screenshot in the run report.
+      // A ledger with no new rows is not shown.
       if (shouldShowLedger(step) && expected.length) {
         await ledger.show(showLedger.pauseMs, step);
+        await ledger.pictureRows(customerRows, (area) => report.transactionShot(transaction, `${step}: customer ledger`, area));
         for (const { member, ledger: entityLedger } of commission.ledgers)
-          if (commission.expectedFor(step, member, amount).length) await entityLedger.show(showLedger.pauseMs, step);
+          if (commission.expectedFor(step, member, amount).length) {
+            await entityLedger.show(showLedger.pauseMs, step);
+            await entityLedger.pictureRows(chainRows.get(member.eid) ?? [], (area) =>
+              report.transactionShot(transaction, `${step}: L${member.level} ${member.name} ledger`, area),
+            );
+          }
       }
     };
+    let transaction!: ReturnType<RunReport['transaction']>;
+
+    test.info().annotations.push({ type: 'environment', description: `${env.label} (${env.url})` });
+    const report = new RunReport(page, SUITE); // reports/<date>_<env>_<suite>/
+    headOfficeFor(); // stops at once if this environment's head office is not filled in
 
     await step(page, '1. Log in as Super Admin', async () => {
       await login(page);
@@ -143,7 +197,9 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
       const entity = await form.find(name);
       expect(entity.level, `${name} should be commission level ${chain.length + 1}`).toBe(chain.length + 1);
       chain.push(entity);
+      report.record(`Level ${entity.level}`, `${entity.name} (${entity.eid}), under ${parent}`);
     };
+    report.record('Level 1', `${headOffice.name} (${headOffice.eid}), head office`);
 
     await step(page, '2. Create a reseller under the head office', async () => {
       await createPartner('reseller', resellerName, headOffice.name); // values: tests/data/subreseller-chain.ts
@@ -172,6 +228,11 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
       await form.setNoEndDate();
       for (const [i, e] of chain.entries()) await form.setCommission(e.name, commissionData.actual[i], commissionData.dummy[i]);
       await saved(page, /partner-commission\/setting\/save$/, () => form.submit());
+      report.record(
+        'Commission',
+        `${commissionData.category}, ${commissionData.configurationType}, from ${isoDate(today)}, no end date; actual ` +
+          chain.map((e, i) => `L${e.level} ${commissionData.actual[i]}%`).join(', ') + `; dummy ${commissionData.dummy.join('/')}`,
+      );
       await test.step('Commission setting is saved with the chosen values', () =>
         form.expectSaved(chain[3].eid, {
           category: commissionData.category,
@@ -192,6 +253,7 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
       ); // values: tests/data/customer.ts
       await saved(page, /\/customer$/, () => form.save());
       customerSid = await form.findSid(customerName);
+      report.record('Customer', `${customerSid} ${customerName} (${customerData.mobileNumber}), under ${sub2Name}`);
       ledger = new CustomerLedger(page, customerSid);
       commission = new ChainCommission(
         page,
@@ -199,6 +261,10 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
         chain.map((e, i) => ({ ...e, percent: commissionData.actual[i] })),
         isoDate(today),
       );
+      balances = new LedgerBalances(page, report, [
+        { id: customerSid, name: 'Customer' },
+        ...chain.map((e) => ({ id: e.eid, name: `L${e.level}`, ledgerType: entityLedgerType })),
+      ]);
     });
 
     await step(page, '7. Credit the customer', async () => {
@@ -215,6 +281,7 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
       await form.open();
       await form.fill(serviceName); // values: tests/data/service.ts
       await saved(page, /\/billing\/service$/, () => form.save());
+      report.record('Service', serviceName);
     });
 
     await step(page, '9. Assign the service to all entities', async () => {
@@ -240,7 +307,9 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
       await ledgerCheck('purchase', requiredAmount, () => saved(page, /\/purchase\/create\//, () => form.create()));
       purchase = new PurchaseRecord(page, customerSid, serviceName);
       await stateCheck('purchase');
-      logs = new OperationLogs(page, customerSid, (await purchase.get()).purchaseCode);
+      const purchaseCode = (await purchase.get()).purchaseCode;
+      logs = new OperationLogs(page, customerSid, purchaseCode);
+      report.record('Purchase', `${purchaseCode}, price ${requiredAmount} (VAT included)`);
     });
 
     await step(page, 'Balance = credit minus price (VAT included)', async () => {
@@ -322,12 +391,11 @@ test.describe(SUITE, { tag: `@${SUITE}` }, () => {
     await step(page, '16. Cancel the extension from Extend Logs', async () => {
       const logs = new ExtendLogs(page);
       await logs.open();
-      const dialog = await logs.startCancel(customerSid, serviceName);
+      await logs.startCancel(customerSid, serviceName);
       await ledgerCheck('cancelExtend', extendAmount(), () =>
-        saved(page, /\/purchase\/log\/cancel\/extend\//, () => dialog.getByRole('button', { name: 'OK' }).click()),
+        saved(page, /\/purchase\/log\/cancel\/extend\//, () => logs.confirmCancel()),
       );
-      await logs.open();
-      await expect(await logs.find(customerSid, serviceName)).not.toContainText('Upcoming');
+      await logs.expectCancelled(customerSid, serviceName);
       await extendLogCheck('cancelExtend');
     });
 

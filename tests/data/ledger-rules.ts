@@ -1,3 +1,5 @@
+import { env } from '../config/environments';
+
 /**
  * What each step must add to the CUSTOMER ledger (Account Management > Ledger, party Customer).
  * Rules agreed on 2026-12-13; see docs/flows/own-entity-purchase.md.
@@ -31,13 +33,14 @@ export const ledgerRules = {
  * at 100%, and their Party ID is the customer. Seen on UAT 2026-12-13 (SID2612012835).
  */
 /** Head office of each company; an own entity's money always goes to its company's head office. */
+// Per environment: tests/config/environments.ts.
 export const companyHeadOffices: Record<string, { eid: string; name: string }> = {
-  'Brainstation 23': { eid: 'EID25000003', name: 'Brainstation Head Office' },
+  [env.company]: env.headOffice,
 };
 
 export const headOfficeLedger = {
   // Always the head office of the company in tests/data/own-entity.ts (not the entity's parent).
-  eid: companyHeadOffices['Brainstation 23'].eid,
+  eid: env.headOffice.eid,
   name: 'Head office ledger',
   ledgerType: 'ENTITY_INVOICE_LEDGER',
   commission: '100%',

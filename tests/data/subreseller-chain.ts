@@ -8,6 +8,7 @@
  *   Level 4 new Subreseller 2  <- the customer and the commission setting belong here
  */
 import { headOfficeLedgerRules } from './ledger-rules';
+import { env } from '../config/environments';
 
 export interface PartnerEntityData {
   company: string;
@@ -25,7 +26,7 @@ export interface PartnerEntityData {
 }
 
 const common = {
-  company: 'Brainstation 23',
+  company: env.company, // per environment: tests/config/environments.ts
   mobileNumber: '01712345678',
   email: 'e2e.partner@example.com',
   division: 'Barisal',
@@ -36,7 +37,8 @@ const common = {
   billingCycle: '1 Month', // per-day price = price / days in the month the operation starts
 };
 
-export const headOffice = { eid: 'EID25000003', name: 'Brainstation Head Office' };
+/** Level 1: the company head office of this environment. */
+export const headOffice = env.headOffice;
 
 export const resellerData: PartnerEntityData = {
   ...common,
