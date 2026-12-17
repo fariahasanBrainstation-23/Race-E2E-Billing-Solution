@@ -21,12 +21,6 @@ git clone https://github.com/fariahasanBrainstation-23/Race-E2E-Billing-Solution
 cd Race-E2E-Billing-Solution
 ```
 
-The suites are on this branch until it is merged into `main`:
-
-```powershell
-git checkout e2e/own-entity-and-subreseller-suites
-```
-
 ```powershell
 npm install
 ```
