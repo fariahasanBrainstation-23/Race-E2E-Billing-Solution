@@ -1,7 +1,10 @@
 import fs from 'fs';
 import { test as base, expect, type Page } from '@playwright/test';
+import { attachAppErrors, watchAppErrors } from './support/friendly-errors';
+import { authFiles } from './config/environments';
 
-export const sessionFile = 'playwright/.auth/super-admin-session.json';
+/** The saved login tokens, one file per environment. */
+export const sessionFile = authFiles.session;
 
 /**
  * Closes the app's notification popups, which cover the page. Playwright checks
@@ -39,9 +42,11 @@ export const test = base.extend({
     await use(context);
   },
 
-  page: async ({ page }, use) => {
+  page: async ({ page }, use, testInfo) => {
     await closeNotificationPopups(page);
+    await watchAppErrors(page); // server errors and error popups, for plain-language failures
     await use(page);
+    await attachAppErrors(page, testInfo);
   },
 });
 

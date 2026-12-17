@@ -1,3 +1,5 @@
+import { env } from '../config/environments';
+
 /**
  * Every value used to create an own entity.
  *
@@ -7,10 +9,10 @@
  */
 export const ownEntityData = {
   // ---------- Tab 1: Basic & Billing Information ----------
-  company: 'Brainstation 23',
+  company: env.company, // per environment: tests/config/environments.ts
   businessDivision: 'Own',
   entityType: 'Zonal Office', // Zonal Office, Area Office or Head Office
-  parent: 'Brainstation Head Office', // must be a valid parent for the entity type
+  parent: env.headOffice.name, // the company head office; must be a valid parent for the entity type
   namePrefix: 'E2E Own Entity',
 
   mobileNumber: '01712345678', // 11 digits

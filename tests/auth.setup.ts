@@ -2,8 +2,9 @@ import fs from 'fs';
 import { test as setup, expect } from '@playwright/test';
 import { closeNotificationPopups, sessionFile } from './fixtures';
 import { login } from './login';
+import { authFiles } from './config/environments';
 
-const authFile = 'playwright/.auth/super-admin.json';
+const authFile = authFiles.storageState;
 
 setup('log in as Super Admin', async ({ page }) => {
   await closeNotificationPopups(page);

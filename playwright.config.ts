@@ -1,11 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
-import fs from 'fs';
-import path from 'path';
-
-/* Load the test account from .env, if the file exists. */
-const envFile = path.resolve(__dirname, '.env');
-if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+/* Loads .env and picks the environment (TEST_ENV: uat or stg). See tests/config/environments.ts. */
+import { authFiles, env } from './tests/config/environments';
 
 /**
  * See https://playwright.dev/docs/test-configuration.
@@ -21,14 +17,20 @@ export default defineConfig({
   /* Opt out of parallel tests on CI. */
   workers: process.env.CI ? 1 : undefined,
   /* Reporter to use. See https://playwright.dev/docs/test-reporters */
-  reporter: 'html',
+  /* The HTML report, then the run report copier (tests/support/run-report-reporter.ts), which copies
+     it into each flow's folder in reports/ next to the PDF and Excel run report. */
+  reporter: [['html'], ['./tests/support/run-report-reporter.ts']],
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
   use: {
     /* Base URL to use in actions like `await page.goto('')`. */
-    baseURL: 'https://uat-bss.race.net.bd/auth/login',
+    baseURL: `${env.url}/auth/login`,
 
     /* Allow browser notifications, which the app asks for after login. */
     permissions: ['notifications'],
+    /* The app signs up for push messages through its service worker; that fails in the test
+       browser and shows "Failed to subscribe to notifications" at random moments. Blocking the
+       service worker stops the sign-up quietly. Turn this off to test push notifications. */
+    serviceWorkers: 'block',
 
     /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
     trace: 'on-first-retry',
@@ -48,23 +50,17 @@ export default defineConfig({
       name: 'chromium',
       use: {
         ...devices['Desktop Chrome'],
-        storageState: 'playwright/.auth/super-admin.json',
+        storageState: authFiles.storageState,
       },
       dependencies: ['setup'],
-    },
-
-    /* Full flows that log in through the login page themselves. */
-    {
-      name: 'e2e',
-      testMatch: /.*\.e2e\.ts/,
-      use: { ...devices['Desktop Chrome'], trace: 'off' },
     },
 
     /* Test suites. Each flow logs in through the login page itself. */
     {
       name: 'suites',
       testMatch: /suites[\\/].*\.flow\.ts/,
-      use: { ...devices['Desktop Chrome'], trace: 'off' },
+      /* Video only kept when a flow fails; it is copied into the run report folder. */
+      use: { ...devices['Desktop Chrome'], trace: 'off', video: 'retain-on-failure' },
     },
 
     /* Test against mobile viewports. */
